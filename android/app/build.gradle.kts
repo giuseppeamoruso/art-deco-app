@@ -33,7 +33,7 @@ android {
         applicationId = "com.artdeco.parrucchieri"
         minSdk = flutter.minSdkVersion
         multiDexEnabled = true
-        targetSdk = 35
+        targetSdk = 36
         versionCode = flutter.versionCode
         versionName = flutter.versionName
         manifestPlaceholders["onesignal_app_id"] = "f6f03c5c-bb2d-4eb2-91b3-d5192747a10f"
