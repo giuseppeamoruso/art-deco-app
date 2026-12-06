@@ -11,6 +11,7 @@ import 'services_list_page.dart';
 import 'profile_page.dart';
 import 'review_service.dart';
 import 'seasonal_decoration.dart';
+import 'christmas_banner.dart';
 
 class HomePage extends StatefulWidget {
   const HomePage({super.key});
@@ -531,7 +532,9 @@ class _HomePageState extends State<HomePage> {
 
           // CONTENUTO PRINCIPALE
           SafeArea(
-            child: Padding(
+            // Pagina scorrevole: su qualsiasi schermo i pulsanti restano a
+            // grandezza piena anche con banner e notifiche.
+            child: SingleChildScrollView(
               padding: const EdgeInsets.all(20.0),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -541,8 +544,9 @@ class _HomePageState extends State<HomePage> {
                   const SizedBox(height: 16),
 
                   // GRID MENU
-                  Expanded(
-                    child: GridView.count(
+                  GridView.count(
+                      shrinkWrap: true,
+                      physics: const NeverScrollableScrollPhysics(),
                       crossAxisCount: 2,
                       crossAxisSpacing: 12,
                       mainAxisSpacing: 12,
@@ -592,7 +596,6 @@ class _HomePageState extends State<HomePage> {
                           }),
                         ),
                       ],
-                    ),
                   ),
 
                   const SizedBox(height: 20),
@@ -620,56 +623,9 @@ class _HomePageState extends State<HomePage> {
     final month = now.month;
     final day = now.day;
 
-    // 🎄 NATALE - Banner solo 24, 25, 26 Dicembre
-    if (month == 12 && (day == 24 || day == 25 || day == 26)) {
-      return Container(
-        padding: const EdgeInsets.all(16),
-        decoration: BoxDecoration(
-          gradient: const LinearGradient(
-            colors: [
-              Color(0xFFD32F2F),
-              Color(0xFF388E3C),
-            ],
-          ),
-          borderRadius: BorderRadius.circular(16),
-          boxShadow: [
-            BoxShadow(
-              color: Color(0xFFD32F2F),
-              blurRadius: 12,
-              offset: const Offset(0, 4),
-            ),
-          ],
-        ),
-        child: Row(
-          children: [
-            const Text('🎄', style: TextStyle(fontSize: 32)),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: const [
-                  Text(
-                    'Buon Natale!',
-                    style: TextStyle(
-                      color: Colors.white,
-                      fontSize: 18,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                  Text(
-                    'Auguri da Art Decò 🎅',
-                    style: TextStyle(
-                      color: Colors.white,
-                      fontSize: 14,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            const Text('🎁', style: TextStyle(fontSize: 32)),
-          ],
-        ),
-      );
+    // 🎄 NATALE - Banner dal 1 dicembre al 6 gennaio (con orari delle feste)
+    if (ChristmasBanner.isActive(now)) {
+      return const ChristmasBanner();
     }
 
     // 🎃 HALLOWEEN - Banner solo 31 Ottobre
