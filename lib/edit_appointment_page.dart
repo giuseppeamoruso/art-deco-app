@@ -499,23 +499,46 @@ class _EditAppointmentPageState extends State<EditAppointmentPage> with SingleTi
         final newTime = _selectedTimeSlot ?? originalTime;
 
         if ((originalDate != _selectedDate || originalTime != _selectedTimeSlot) && firebaseUid != null) {
-          print('📤 Invio notifica push di modifica...');
+          final msg = 'Il tuo appuntamento è stato spostato a ${_formatDate(_selectedDate)} alle $newTime';
 
-          // Invia notifica push tramite OneSignal
-          final pushSent = await OneSignalPushService.sendAppointmentModificationNotification(
-            firebaseUid: firebaseUid,
-            clientName: clientName,
-            oldDate: originalDate,
-            newDate: _selectedDate,
-            oldTime: originalTime,
-            newTime: newTime,
-            appointmentId: widget.appointment['id'],
-          );
+          // 1) Salva SEMPRE nel DB: notification_queue è il canale affidabile
+          //    (il polling dell'app la mostra entro 30s), non deve dipendere
+          //    dall'esito del push OneSignal.
+          try {
+            await supabase.from('user_notifications').insert({
+              'user_id': widget.appointment['user_id'],
+              'title': '📝 Appuntamento Modificato',
+              'message': msg,
+              'type': 'appointment_modified',
+              'appointment_id': widget.appointment['id'],
+              'read': false,
+            });
+            await supabase.from('notification_queue').insert({
+              'user_id': widget.appointment['user_id'],
+              'title': '📝 Appuntamento Modificato',
+              'body': msg,
+              'type': 'appointment_modified',
+              'sent': false,
+              'read': false,
+            });
+            print('✅ Notifica di modifica salvata nel DB');
+          } catch (e) {
+            print('⚠️ Errore salvataggio notifica DB: $e');
+          }
 
-          if (pushSent) {
-            print('✅ Notifica push modifica inviata con successo al cliente');
-          } else {
-            print('⚠️ Invio notifica push fallito (controllare log OneSignal)');
+          // 2) Push OneSignal "best effort" (app chiusa)
+          try {
+            await OneSignalPushService.sendAppointmentModificationNotification(
+              firebaseUid: firebaseUid,
+              clientName: clientName,
+              oldDate: originalDate,
+              newDate: _selectedDate,
+              oldTime: originalTime,
+              newTime: newTime,
+              appointmentId: widget.appointment['id'],
+            );
+          } catch (e) {
+            print('⚠️ Push OneSignal non inviato: $e');
           }
         } else {
           if (firebaseUid == null) {

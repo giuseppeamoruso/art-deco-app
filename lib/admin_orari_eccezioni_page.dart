@@ -26,6 +26,8 @@ class _AdminOrariEccezioniPageState extends State<AdminOrariEccezioniPage> {
       final response = await supabase
           .from('orari_eccezioni')
           .select()
+          // Solo da oggi in poi: le eccezioni passate non servono più
+          .gte('data', DateFormat('yyyy-MM-dd').format(DateTime.now()))
           .order('data', ascending: true);
 
       setState(() {
@@ -87,6 +89,13 @@ class _AdminOrariEccezioniPageState extends State<AdminOrariEccezioniPage> {
               subtitle: const Text('Imposta orari specifici'),
               onTap: () => Navigator.pop(context, 'orario_ridotto'),
             ),
+            const Divider(),
+            ListTile(
+              leading: const Icon(Icons.event_available, color: Colors.teal),
+              title: const Text('Apertura Straordinaria'),
+              subtitle: const Text('Apri un giorno di chiusura (es. lunedì o domenica) con orari a scelta'),
+              onTap: () => Navigator.pop(context, 'apertura_speciale'),
+            ),
           ],
         ),
       ),
@@ -113,7 +122,7 @@ class _AdminOrariEccezioniPageState extends State<AdminOrariEccezioniPage> {
       chiusuraPomeriggio = await _showTimePicker('Chiusura Pomeriggio', const TimeOfDay(hour: 20, minute: 0));
       if (chiusuraPomeriggio == null || !mounted) return;
 
-    } else if (tipo == 'orario_ridotto') {
+    } else if (tipo == 'orario_ridotto' || tipo == 'apertura_speciale') {
       // Chiedi se vuole orario mattina
       final bool? vuoleMattina = await showDialog<bool>(
         context: context,
@@ -167,6 +176,16 @@ class _AdminOrariEccezioniPageState extends State<AdminOrariEccezioniPage> {
         chiusuraPomeriggio = await _showTimePicker('Chiusura Pomeriggio', const TimeOfDay(hour: 20, minute: 0));
         if (chiusuraPomeriggio == null || !mounted) return;
       }
+
+      if (aperturaMattina == null && aperturaPomeriggio == null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Imposta almeno un turno (mattina o pomeriggio)'),
+            backgroundColor: Colors.red,
+          ),
+        );
+        return;
+      }
     }
 
     // Chiedi un motivo opzionale
@@ -219,7 +238,8 @@ class _AdminOrariEccezioniPageState extends State<AdminOrariEccezioniPage> {
         'motivo': motivo?.isEmpty == true ? null : motivo,
       };
 
-      await supabase.from('orari_eccezioni').upsert(data);
+      // Una sola eccezione per data: se esiste già viene sostituita
+      await supabase.from('orari_eccezioni').upsert(data, onConflict: 'data');
 
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -419,6 +439,8 @@ class _AdminOrariEccezioniPageState extends State<AdminOrariEccezioniPage> {
         return Colors.blue;
       case 'orario_ridotto':
         return Colors.green;
+      case 'apertura_speciale':
+        return Colors.teal;
       default:
         return Colors.grey;
     }
@@ -434,6 +456,8 @@ class _AdminOrariEccezioniPageState extends State<AdminOrariEccezioniPage> {
         return Icons.nights_stay;
       case 'orario_ridotto':
         return Icons.schedule;
+      case 'apertura_speciale':
+        return Icons.event_available;
       default:
         return Icons.info;
     }
@@ -448,7 +472,8 @@ class _AdminOrariEccezioniPageState extends State<AdminOrariEccezioniPage> {
       case 'solo_pomeriggio':
         return 'Solo pomeriggio: ${eccezione['orario_apertura_pomeriggio']} - ${eccezione['orario_chiusura_pomeriggio']}';
       case 'orario_ridotto':
-        String desc = '';
+      case 'apertura_speciale':
+        String desc = eccezione['tipo'] == 'apertura_speciale' ? 'APERTURA STRAORDINARIA\n' : '';
         if (eccezione['orario_apertura_mattina'] != null) {
           desc += 'Mattina: ${eccezione['orario_apertura_mattina']} - ${eccezione['orario_chiusura_mattina']}';
         }

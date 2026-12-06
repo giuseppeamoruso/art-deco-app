@@ -5,6 +5,7 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:firebase_auth/firebase_auth.dart' as firebase_auth;
 import 'appointment_notification_service.dart';
+import 'cliente_service.dart';
 import 'firebase_options.dart';
 import 'login_page.dart';
 import 'home_page.dart';
@@ -42,32 +43,55 @@ void main() async {
     );
     print('✅ Supabase inizializzato');
 
-    // 3. Inizializza Notifiche Locali
-    await AppointmentNotificationService.initialize();
-    print('✅ Notifiche locali inizializzate');
-
-    // 4. ✅ Inizializza OneSignal Push Notifications
-    await OneSignalPushService.initialize();
-    print('✅ OneSignal Push inizializzato');
     await initializeDateFormatting('it_IT', null);
     print('✅ Formattazione date inizializzata');
-
-    // 5. ✅ Listener per login/logout automatico su OneSignal
-    firebase_auth.FirebaseAuth.instance.authStateChanges().listen((firebase_auth.User? user) async {
-      if (user != null) {
-        await OneSignalPushService.loginUser(user.uid);
-        print('👤 Utente registrato su OneSignal: ${user.uid}');
-      } else {
-        await OneSignalPushService.logoutUser();
-        print('🚪 Utente sloggato da OneSignal');
-      }
-    });
-
   } catch (e) {
     print('❌ Errore inizializzazione: $e');
   }
 
+  // Disegna SUBITO la prima schermata. Prima qui si aspettavano anche notifiche
+  // e OneSignal, che chiedono il permesso notifiche: se il popup non compariva
+  // o restava in sospeso, l'app si bloccava sul logo con lo schermo bianco.
   runApp(const MyApp());
+
+  // Servizi non necessari per disegnare: partono dopo, in background.
+  unawaited(_avviaServiziInBackground());
+}
+
+Future<void> _avviaServiziInBackground() async {
+  // Notifiche locali (servono per mostrare le notifiche in coda)
+  try {
+    await AppointmentNotificationService.initialize();
+    print('✅ Notifiche locali inizializzate');
+    // Rimuove i promemoria programmati sul telefono dalle versioni vecchie:
+    // erano legati alla data originale e, se l'appuntamento veniva spostato,
+    // arrivava l'avviso dell'appuntamento precedente.
+    await AppointmentNotificationService.cancellaPromemoriaProgrammati();
+  } catch (e) {
+    print('❌ Errore notifiche locali: $e');
+  }
+
+  // OneSignal (push)
+  try {
+    await OneSignalPushService.initialize();
+    print('✅ OneSignal Push inizializzato');
+  } catch (e) {
+    print('❌ Errore OneSignal: $e');
+  }
+
+  // Collega/scollega l'utente su OneSignal a ogni avvio e a ogni login/logout
+  firebase_auth.FirebaseAuth.instance.authStateChanges().listen((firebase_auth.User? user) async {
+    if (user != null) {
+      await OneSignalPushService.loginUser(user.uid);
+      print('👤 Utente registrato su OneSignal: ${user.uid}');
+      // Porta sul suo account gli appuntamenti creati dall'admin per il suo
+      // numero di telefono (se ce ne sono)
+      await ClienteService.collegaAppuntamentiAdmin(user.uid);
+    } else {
+      await OneSignalPushService.logoutUser();
+      print('🚪 Utente sloggato da OneSignal');
+    }
+  });
 }
 
 class MyApp extends StatelessWidget {
@@ -91,6 +115,20 @@ class MyApp extends StatelessWidget {
       ],
       home: const AuthWrapper(),
       debugShowCheckedModeBanner: false,
+      // Caratteri ingranditi dalle impostazioni del telefono: l'app li segue
+      // (utile a chi vede poco) ma fino a +30%. Oltre, le schermate si
+      // rompevano (testi tagliati, pulsanti fuori schermo).
+      builder: (context, child) {
+        final mq = MediaQuery.of(context);
+        return MediaQuery(
+          data: mq.copyWith(
+            // Scaler lineare: un clamp() annidato rompe DatePicker/TimePicker
+            // (assert 'maxScale > minScale' quando il picker riapplica il suo clamp).
+            textScaler: TextScaler.linear(mq.textScaler.scale(1.0).clamp(1.0, 1.3)),
+          ),
+          child: child!,
+        );
+      },
     );
   }
 }

@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:firebase_auth/firebase_auth.dart' as firebase_auth;
 import 'admin_dashboard_page.dart';
-import 'appointment_notification_service.dart';
+import 'cliente_service.dart';
 
 class AdminNewAppointmentPage extends StatefulWidget {
   const AdminNewAppointmentPage({super.key});
@@ -1363,6 +1363,35 @@ class _AdminDateTimeSelectionPageState extends State<AdminDateTimeSelectionPage>
     super.initState();
     _initializeSelectedDate();
     _loadAvailableTimeSlots();
+    _caricaApertureStraordinarie();
+  }
+
+  // Aperture straordinarie (es. un lunedì) impostate dall'admin in orari_eccezioni
+  Set<String> _apertureStraordinarie = {};
+
+  Future<void> _caricaApertureStraordinarie() async {
+    try {
+      final oggi = DateTime.now();
+      final dal = '${oggi.year}-${oggi.month.toString().padLeft(2, '0')}-${oggi.day.toString().padLeft(2, '0')}';
+      final res = await Supabase.instance.client
+          .from('orari_eccezioni')
+          .select('data')
+          .eq('tipo', 'apertura_speciale')
+          .gte('data', dal);
+      if (!mounted) return;
+      setState(() {
+        _apertureStraordinarie = {for (final r in res) r['data'] as String};
+      });
+    } catch (e) {
+      print('Errore caricamento aperture straordinarie: $e');
+    }
+  }
+
+  /// Lunedì e domenica sono chiusi, salvo aperture straordinarie.
+  bool _giornoPrenotabile(DateTime d) {
+    if (d.weekday != DateTime.monday && d.weekday != DateTime.sunday) return true;
+    final k = '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+    return _apertureStraordinarie.contains(k);
   }
 
   void _initializeSelectedDate() {
@@ -1521,7 +1550,7 @@ class _AdminDateTimeSelectionPageState extends State<AdminDateTimeSelectionPage>
         // Genera orari basati sull'eccezione
         List<String> orariGiornata = [];
 
-        if (eccezione['tipo'] == 'solo_mattina' || eccezione['tipo'] == 'orario_ridotto') {
+        if (eccezione['tipo'] == 'solo_mattina' || eccezione['tipo'] == 'orario_ridotto' || eccezione['tipo'] == 'apertura_speciale') {
           if (eccezione['orario_apertura_mattina'] != null) {
             orariGiornata.addAll(_generaListaOrari(
               eccezione['orario_apertura_mattina'],
@@ -1530,7 +1559,7 @@ class _AdminDateTimeSelectionPageState extends State<AdminDateTimeSelectionPage>
           }
         }
 
-        if (eccezione['tipo'] == 'solo_pomeriggio' || eccezione['tipo'] == 'orario_ridotto') {
+        if (eccezione['tipo'] == 'solo_pomeriggio' || eccezione['tipo'] == 'orario_ridotto' || eccezione['tipo'] == 'apertura_speciale') {
           if (eccezione['orario_apertura_pomeriggio'] != null) {
             orariGiornata.addAll(_generaListaOrari(
               eccezione['orario_apertura_pomeriggio'],
@@ -1660,6 +1689,17 @@ class _AdminDateTimeSelectionPageState extends State<AdminDateTimeSelectionPage>
     final endDateTime = startDateTime.add(widget.totalDuration);
     final endTime = '${endDateTime.hour.toString().padLeft(2, '0')}:${endDateTime.minute.toString().padLeft(2, '0')}';
 
+    // Pausa 13:00-13:30 il venerdì e il sabato (giorni a orario continuato):
+    // blocca gli slot il cui appuntamento attraverserebbe la pausa.
+    final giornoSettimana = DateTime.parse(dateString).weekday;
+    if (giornoSettimana == DateTime.friday || giornoSettimana == DateTime.saturday) {
+      final pausaStart = DateTime.parse('2000-01-01 13:00:00');
+      final pausaEnd = DateTime.parse('2000-01-01 13:30:00');
+      if (startDateTime.isBefore(pausaEnd) && endDateTime.isAfter(pausaStart)) {
+        return false;
+      }
+    }
+
     Set<int> unavailableStylistIds = {};
 
     // 1. Controlla stylist occupati con appuntamenti
@@ -1775,7 +1815,8 @@ class _AdminDateTimeSelectionPageState extends State<AdminDateTimeSelectionPage>
 
     // Controlla orario standard
     final orarioStandard = await _getOrarioStandard(date.weekday);
-    if (orarioStandard != null && orarioStandard['aperto'] == false) {
+    // Un'eccezione (orario ridotto o apertura straordinaria) prevale sulla chiusura settimanale
+    if (eccezione == null && orarioStandard != null && orarioStandard['aperto'] == false) {
       _showErrorMessage('Il salone è chiuso il ${_getWeekdayAbbr(date.weekday)}');
       return;
     }
@@ -1825,7 +1866,7 @@ class _AdminDateTimeSelectionPageState extends State<AdminDateTimeSelectionPage>
       }
 
       // Salta lunedì (1) e domenica (7)
-      if (dayDate.weekday == 1 || dayDate.weekday == 7) {
+      if (!_giornoPrenotabile(dayDate)) {
         continue;
       }
 
@@ -2132,7 +2173,7 @@ class _AdminDateTimeSelectionPageState extends State<AdminDateTimeSelectionPage>
     for (int day = 1; day <= lastDay.day; day++) {
       final dayDate = DateTime(monthDate.year, monthDate.month, day);
       if ((dayDate.isAfter(today) || dayDate.isAtSameMomentAs(DateTime(today.year, today.month, today.day)))
-          && dayDate.weekday != 1 && dayDate.weekday != 7) {
+          && _giornoPrenotabile(dayDate)) {
         daysInMonth.add(dayDate);
       }
     }
@@ -2940,7 +2981,9 @@ class _AdminBookingConfirmationPageState extends State<AdminBookingConfirmationP
           .eq('giorno_settimana', dayOfWeek)
           .maybeSingle();
 
-      if (orarioStandardResponse == null || orarioStandardResponse['aperto'] == false) {
+      // Un'eccezione (orario ridotto o apertura straordinaria) sostituisce l'orario standard
+      final orariGiorno = eccezioniResponse ?? orarioStandardResponse;
+      if (orariGiorno == null || (eccezioniResponse == null && orarioStandardResponse!['aperto'] == false)) {
         throw Exception('Il salone è chiuso di ${_getWeekdayName(dayOfWeek)}.');
       }
 
@@ -2954,9 +2997,9 @@ class _AdminBookingConfirmationPageState extends State<AdminBookingConfirmationP
       bool isInOpeningHours = false;
 
       // Controlla mattina
-      if (orarioStandardResponse['orario_apertura_mattina'] != null) {
-        final mattOpen = _formatTimeForComparison(orarioStandardResponse['orario_apertura_mattina']);
-        final mattClose = _formatTimeForComparison(orarioStandardResponse['orario_chiusura_mattina']);
+      if (orariGiorno['orario_apertura_mattina'] != null) {
+        final mattOpen = _formatTimeForComparison(orariGiorno['orario_apertura_mattina']);
+        final mattClose = _formatTimeForComparison(orariGiorno['orario_chiusura_mattina']);
 
         if (_parseTime(selectedTime).isAfter(_parseTime(mattOpen).subtract(const Duration(minutes: 1))) &&
             _parseTime(endTime).isBefore(_parseTime(mattClose).add(const Duration(minutes: 1)))) {
@@ -2965,9 +3008,9 @@ class _AdminBookingConfirmationPageState extends State<AdminBookingConfirmationP
       }
 
       // Controlla pomeriggio
-      if (!isInOpeningHours && orarioStandardResponse['orario_apertura_pomeriggio'] != null) {
-        final pomOpen = _formatTimeForComparison(orarioStandardResponse['orario_apertura_pomeriggio']);
-        final pomClose = _formatTimeForComparison(orarioStandardResponse['orario_chiusura_pomeriggio']);
+      if (!isInOpeningHours && orariGiorno['orario_apertura_pomeriggio'] != null) {
+        final pomOpen = _formatTimeForComparison(orariGiorno['orario_apertura_pomeriggio']);
+        final pomClose = _formatTimeForComparison(orariGiorno['orario_chiusura_pomeriggio']);
 
         if (_parseTime(selectedTime).isAfter(_parseTime(pomOpen).subtract(const Duration(minutes: 1))) &&
             _parseTime(endTime).isBefore(_parseTime(pomClose).add(const Duration(minutes: 1)))) {
@@ -3063,6 +3106,7 @@ class _AdminBookingConfirmationPageState extends State<AdminBookingConfirmationP
 
       // ✅ GESTIONE UTENTE
       String clientUserId;
+      String? notaPer; // nome della persona, se diverso dal titolare dell'account
 
       if (widget.clientData['is_existing_user'] == true) {
         clientUserId = widget.clientData['id'].toString();
@@ -3074,10 +3118,12 @@ class _AdminBookingConfirmationPageState extends State<AdminBookingConfirmationP
         String? existingUserId;
 
         if (clientEmail.isNotEmpty) {
+          // A parità di email, preferisce il cliente registrato al segnaposto
           final existingUserByEmail = await supabase
               .from('USERS')
               .select('id')
               .eq('email', clientEmail)
+              .order('is_admin_created', ascending: true, nullsFirst: true)
               .limit(1)
               .maybeSingle();
 
@@ -3088,15 +3134,11 @@ class _AdminBookingConfirmationPageState extends State<AdminBookingConfirmationP
         }
 
         if (existingUserId == null && clientPhone.isNotEmpty) {
-          final existingUserByPhone = await supabase
-              .from('USERS')
-              .select('id')
-              .eq('telefono', clientPhone)
-              .limit(1)
-              .maybeSingle();
-
-          if (existingUserByPhone != null) {
-            existingUserId = existingUserByPhone['id'].toString();
+          // Confronta i numeri ripuliti (spazi, +39...) e preferisce il cliente
+          // registrato: così l'appuntamento finisce direttamente nel suo account
+          final idPerTelefono = await ClienteService.trovaClientePerTelefono(clientPhone);
+          if (idPerTelefono != null) {
+            existingUserId = idPerTelefono.toString();
             print('✅ Utente esistente trovato per telefono: $clientPhone (ID: $existingUserId)');
           }
         }
@@ -3104,6 +3146,25 @@ class _AdminBookingConfirmationPageState extends State<AdminBookingConfirmationP
         if (existingUserId != null) {
           clientUserId = existingUserId;
           print('✅ Uso utente esistente trovato: $clientUserId');
+
+          // Se il cliente trovato ha un nome diverso da quello inserito
+          // (es. un figlio prenotato col numero del genitore), lo annotiamo
+          // sull'appuntamento per sapere per chi è
+          try {
+            final trovato = await supabase
+                .from('USERS')
+                .select('nome, cognome')
+                .eq('id', int.parse(existingUserId))
+                .single();
+            final nomeInserito = '${widget.clientData['nome'] ?? ''} ${widget.clientData['cognome'] ?? ''}'.trim();
+            final nomeTrovato = '${trovato['nome'] ?? ''} ${trovato['cognome'] ?? ''}'.trim();
+            if (nomeInserito.isNotEmpty &&
+                nomeInserito.toLowerCase() != nomeTrovato.toLowerCase()) {
+              notaPer = nomeInserito;
+            }
+          } catch (e) {
+            print('⚠️ Controllo nome cliente: $e');
+          }
         } else {
           final fakeUid = 'admin_client_${DateTime.now().millisecondsSinceEpoch}_${widget.clientData['nome']}_${widget.clientData['cognome']}'.toLowerCase().replaceAll(' ', '_');
 
@@ -3143,9 +3204,8 @@ class _AdminBookingConfirmationPageState extends State<AdminBookingConfirmationP
         'durata_totale': durationString,
         'stylist_id': widget.selectedStylist['id'],
         'prezzo_totale': widget.totalPrice,
-        'note': widget.clientData['is_existing_user'] == true
-            ? 'Prenotazione admin per cliente esistente'
-            : 'Prenotazione admin per nuovo cliente',
+        'note': '${notaPer != null ? 'Per: $notaPer - ' : ''}'
+            '${widget.clientData['is_existing_user'] == true ? 'Prenotazione admin per cliente esistente' : 'Prenotazione admin per nuovo cliente'}',
         'created_at': DateTime.now().toIso8601String(),
       };
 
@@ -3160,22 +3220,10 @@ class _AdminBookingConfirmationPageState extends State<AdminBookingConfirmationP
       final appointmentId = appointmentResponse['id'];
       print('✅ Appuntamento creato con ID: $appointmentId');
 
-      try {
-        await AppointmentNotificationService.scheduleAppointmentReminder(
-          appointmentId: appointmentId,
-          clientName: '${widget.clientData['nome']} ${widget.clientData['cognome']}',
-          stylistName: widget.selectedStylist['descrizione'],
-          appointmentDate: widget.selectedDate,
-          appointmentTime: widget.selectedTimeSlot,
-          services: widget.selectedServices
-              .map((s) => s['descrizione'] as String)
-              .toList(),
-        );
-
-        print('🔔 Notifica promemoria programmata per cliente');
-      } catch (e) {
-        print('⚠️ Errore programmazione notifica (non critico): $e');
-      }
+      // Il promemoria del giorno prima lo invia il server (edge function
+      // send-appointment-reminders, ogni giorno alle 18:00) direttamente al
+      // cliente. Qui NON si programma una notifica locale: finirebbe sul
+      // telefono dell'admin invece che su quello del cliente.
 
       // INSERISCI SERVIZI
       for (final service in widget.selectedServices) {

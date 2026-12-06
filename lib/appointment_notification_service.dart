@@ -1,36 +1,40 @@
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:timezone/timezone.dart' as tz;
 import 'package:timezone/data/latest_all.dart' as tz_data;
-import 'package:permission_handler/permission_handler.dart';
 
 class AppointmentNotificationService {
   static final FlutterLocalNotificationsPlugin _notifications = 
       FlutterLocalNotificationsPlugin();
   
   static bool _isInitialized = false;
+  static Future<void>? _initFuture;
 
-  /// Inizializza il servizio notifiche
-  static Future<void> initialize() async {
-    if (_isInitialized) {
-      print('⚠️ Notifiche già inizializzate');
-      return;
-    }
+  /// Inizializza il servizio notifiche.
+  /// Si può chiamare più volte e da più punti: l'inizializzazione avviene una
+  /// sola volta e chi arriva dopo aspetta quella già in corso.
+  /// NON chiede il permesso notifiche: lo chiede OneSignal (una sola richiesta),
+  /// altrimenti due richieste di permesso di fila all'avvio potevano bloccare
+  /// l'app sulla schermata bianca.
+  static Future<void> initialize() {
+    return _initFuture ??= _doInitialize().catchError((Object e) {
+      print('❌ Errore inizializzazione notifiche locali: $e');
+      _initFuture = null; // permette di riprovare alla chiamata successiva
+    });
+  }
 
+  static Future<void> _doInitialize() async {
     print('🔔 Inizializzazione notifiche...');
 
     // Inizializza timezone (Italia)
     tz_data.initializeTimeZones();
     tz.setLocalLocation(tz.getLocation('Europe/Rome'));
 
-    // Richiedi permessi
-    await _requestPermissions();
-
-    // Configura notifiche
+    // Configura notifiche (senza richiedere permessi)
     const androidSettings = AndroidInitializationSettings('@mipmap/ic_launcher');
     const iosSettings = DarwinInitializationSettings(
-      requestAlertPermission: true,
-      requestBadgePermission: true,
-      requestSoundPermission: true,
+      requestAlertPermission: false,
+      requestBadgePermission: false,
+      requestSoundPermission: false,
     );
 
     const settings = InitializationSettings(
@@ -53,22 +57,20 @@ class AppointmentNotificationService {
     print('✅ Notifiche inizializzate');
   }
 
-  /// Richiedi permessi
-  static Future<void> _requestPermissions() async {
-    // Android 13+
-    if (await Permission.notification.isDenied) {
-      await Permission.notification.request();
+  /// Cancella i promemoria programmati sul telefono dalle versioni precedenti
+  /// dell'app. Ora il promemoria del giorno prima lo manda il server: quelli
+  /// locali restavano legati alla data ORIGINALE dell'appuntamento, quindi se
+  /// l'appuntamento veniva spostato il cliente riceveva l'avviso sbagliato.
+  static Future<void> cancellaPromemoriaProgrammati() async {
+    await initialize();
+    if (!_isInitialized) return;
+    final pending = await _notifications.pendingNotificationRequests();
+    for (final p in pending) {
+      await _notifications.cancel(p.id);
     }
-
-    // iOS
-    await _notifications
-        .resolvePlatformSpecificImplementation<
-            IOSFlutterLocalNotificationsPlugin>()
-        ?.requestPermissions(
-          alert: true,
-          badge: true,
-          sound: true,
-        );
+    if (pending.isNotEmpty) {
+      print('🗑️ Cancellati ${pending.length} promemoria locali programmati');
+    }
   }
 
   /// Crea canale Android
@@ -249,15 +251,17 @@ class AppointmentNotificationService {
     print('🗑️ Tutte le notifiche cancellate');
   }
 
-  /// Invia notifica immediata generica
-  static Future<void> sendImmediateNotification({
+  /// Invia notifica immediata generica.
+  /// Ritorna true solo se la notifica è stata davvero mostrata.
+  static Future<bool> sendImmediateNotification({
     required int id,
     required String title,
     required String body,
   }) async {
+    await initialize(); // aspetta l'inizializzazione se è ancora in corso
     if (!_isInitialized) {
       print('❌ Notifiche non inizializzate');
-      return;
+      return false;
     }
 
     try {
@@ -285,8 +289,10 @@ class AppointmentNotificationService {
       );
 
       print('📨 Notifica immediata inviata: $title');
+      return true;
     } catch (e) {
       print('❌ Errore invio notifica immediata: $e');
+      return false;
     }
   }
 

@@ -27,13 +27,51 @@ class _DateTimeSelectionPageState extends State<DateTimeSelectionPage> {
   DateTime _selectedDate = DateTime.now();
   String? _selectedTimeSlot;
   List<String> _availableTimeSlots = [];
+  String _messaggioNessunoSlot = 'Nessun orario disponibile per questa data';
   final ScrollController _daysScrollController = ScrollController();
+
+  /// I servizi "baby" non sono prenotabili il sabato.
+  bool _contieneServizioBaby() {
+    return widget.selectedServices.any((s) {
+      final d = (s['descrizione'] as String).toUpperCase();
+      return d.contains('BABY(') || d.contains('BIMBA');
+    });
+  }
 
   @override
   void initState() {
     super.initState();
     _initializeSelectedDate();
     _loadAvailableTimeSlots();
+    _caricaApertureStraordinarie();
+  }
+
+  // Aperture straordinarie (es. un lunedì) impostate dall'admin in orari_eccezioni
+  Set<String> _apertureStraordinarie = {};
+
+  Future<void> _caricaApertureStraordinarie() async {
+    try {
+      final oggi = DateTime.now();
+      final dal = '${oggi.year}-${oggi.month.toString().padLeft(2, '0')}-${oggi.day.toString().padLeft(2, '0')}';
+      final res = await Supabase.instance.client
+          .from('orari_eccezioni')
+          .select('data')
+          .eq('tipo', 'apertura_speciale')
+          .gte('data', dal);
+      if (!mounted) return;
+      setState(() {
+        _apertureStraordinarie = {for (final r in res) r['data'] as String};
+      });
+    } catch (e) {
+      print('Errore caricamento aperture straordinarie: $e');
+    }
+  }
+
+  /// Lunedì e domenica sono chiusi, salvo aperture straordinarie.
+  bool _giornoPrenotabile(DateTime d) {
+    if (d.weekday != DateTime.monday && d.weekday != DateTime.sunday) return true;
+    final k = '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+    return _apertureStraordinarie.contains(k);
   }
 
   @override
@@ -171,6 +209,17 @@ class _DateTimeSelectionPageState extends State<DateTimeSelectionPage> {
   Future<List<String>> _checkAvailability(DateTime date) async {
     final dateString = '${date.year}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')}';
 
+    // Messaggio di default quando non ci sono slot
+    _messaggioNessunoSlot = 'Nessun orario disponibile per questa data';
+
+    // I servizi baby non sono prenotabili il sabato
+    if (date.weekday == DateTime.saturday && _contieneServizioBaby()) {
+      print('❌ Servizi baby non prenotabili il sabato: $dateString');
+      _messaggioNessunoSlot =
+          'I servizi per bambini non sono prenotabili il sabato.\nScegli un altro giorno.';
+      return [];
+    }
+
     try {
       // Usa direttamente lo stylist scelto dall'utente
       List<int> validStylistIds = [widget.selectedStylist['id'] as int];
@@ -187,7 +236,7 @@ class _DateTimeSelectionPageState extends State<DateTimeSelectionPage> {
         // Genera orari basati sull'eccezione
         List<String> orariGiornata = [];
 
-        if (eccezione['tipo'] == 'solo_mattina' || eccezione['tipo'] == 'orario_ridotto') {
+        if (eccezione['tipo'] == 'solo_mattina' || eccezione['tipo'] == 'orario_ridotto' || eccezione['tipo'] == 'apertura_speciale') {
           if (eccezione['orario_apertura_mattina'] != null) {
             orariGiornata.addAll(_generaListaOrari(
               eccezione['orario_apertura_mattina'],
@@ -196,7 +245,7 @@ class _DateTimeSelectionPageState extends State<DateTimeSelectionPage> {
           }
         }
 
-        if (eccezione['tipo'] == 'solo_pomeriggio' || eccezione['tipo'] == 'orario_ridotto') {
+        if (eccezione['tipo'] == 'solo_pomeriggio' || eccezione['tipo'] == 'orario_ridotto' || eccezione['tipo'] == 'apertura_speciale') {
           if (eccezione['orario_apertura_pomeriggio'] != null) {
             orariGiornata.addAll(_generaListaOrari(
               eccezione['orario_apertura_pomeriggio'],
@@ -328,6 +377,17 @@ class _DateTimeSelectionPageState extends State<DateTimeSelectionPage> {
     final startDateTime = DateTime.parse('2000-01-01 $startTime:00');
     final endDateTime = startDateTime.add(widget.totalDuration);
     final endTime = '${endDateTime.hour.toString().padLeft(2, '0')}:${endDateTime.minute.toString().padLeft(2, '0')}';
+
+    // Pausa 13:00-13:30 il venerdì e il sabato (giorni a orario continuato):
+    // blocca gli slot il cui appuntamento attraverserebbe la pausa.
+    final giornoSettimana = DateTime.parse(dateString).weekday;
+    if (giornoSettimana == DateTime.friday || giornoSettimana == DateTime.saturday) {
+      final pausaStart = DateTime.parse('2000-01-01 13:00:00');
+      final pausaEnd = DateTime.parse('2000-01-01 13:30:00');
+      if (startDateTime.isBefore(pausaEnd) && endDateTime.isAfter(pausaStart)) {
+        return false;
+      }
+    }
 
     // Set per tenere traccia di stylist NON disponibili
     Set<int> unavailableStylistIds = {};
@@ -476,7 +536,8 @@ class _DateTimeSelectionPageState extends State<DateTimeSelectionPage> {
 
     // Controlla orario standard
     final orarioStandard = await _getOrarioStandard(date.weekday);
-    if (orarioStandard != null && orarioStandard['aperto'] == false) {
+    // Un'eccezione (orario ridotto o apertura straordinaria) prevale sulla chiusura settimanale
+    if (eccezione == null && orarioStandard != null && orarioStandard['aperto'] == false) {
       _showErrorMessage('Il salone è chiuso il ${_getWeekdayAbbr(date.weekday)}');
       return;
     }
@@ -499,7 +560,7 @@ class _DateTimeSelectionPageState extends State<DateTimeSelectionPage> {
     final List<DateTime> daysInMonth = [];
     for (int day = 1; day <= lastDay.day; day++) {
       final d = DateTime(_selectedDate.year, _selectedDate.month, day);
-      if (!d.isBefore(todayNorm) && d.weekday != 1 && d.weekday != 7) {
+      if (!d.isBefore(todayNorm) && _giornoPrenotabile(d)) {
         daysInMonth.add(d);
       }
     }
@@ -800,7 +861,7 @@ class _DateTimeSelectionPageState extends State<DateTimeSelectionPage> {
     for (int day = 1; day <= lastDay.day; day++) {
       final dayDate = DateTime(monthDate.year, monthDate.month, day);
       if ((dayDate.isAfter(today) || dayDate.isAtSameMomentAs(DateTime(today.year, today.month, today.day)))
-          && dayDate.weekday != 1 && dayDate.weekday != 7) { // Escludi lunedì e domenica
+          && _giornoPrenotabile(dayDate)) { // Escludi lunedì e domenica
         daysInMonth.add(dayDate);
       }
     }
@@ -930,7 +991,7 @@ class _DateTimeSelectionPageState extends State<DateTimeSelectionPage> {
       }
 
       // Salta lunedì (1) e domenica (7) - giorni fissi chiusi
-      if (dayDate.weekday == 1 || dayDate.weekday == 7) {
+      if (!_giornoPrenotabile(dayDate)) {
         continue;
       }
 
@@ -993,10 +1054,10 @@ class _DateTimeSelectionPageState extends State<DateTimeSelectionPage> {
               color: const Color(0xFF2d2d2d),
               borderRadius: BorderRadius.circular(12),
             ),
-            child: const Center(
+            child: Center(
               child: Text(
-                'Nessun orario disponibile per questa data',
-                style: TextStyle(
+                _messaggioNessunoSlot,
+                style: const TextStyle(
                   color: Colors.grey,
                   fontSize: 16,
                 ),

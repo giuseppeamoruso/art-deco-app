@@ -2,118 +2,103 @@
 // SUPABASE EDGE FUNCTION - ART DECÒ
 // send-appointment-reminders
 // ============================================
-// Configurazione completa - PRONTA ALL'USO
-// Deploy: supabase functions deploy send-appointment-reminders
+// Promemoria del giorno prima per ogni appuntamento di domani.
+// Lanciata ogni giorno alle 17:00 UTC (18:00 ora italiana) dal cron
+// "send-appointment-reminders-daily".
+//
+// Per ogni appuntamento:
+//   1) push OneSignal (API v2) -> arriva anche ad app chiusa
+//   2) se il push non parte (es. cliente senza subscription) ripiega su
+//      notification_queue: l'app la mostra appena viene aperta.
+//
+// Secrets: ONESIGNAL_APP_ID, ONESIGNAL_REST_KEY (supabase secrets).
+// SUPABASE_URL e SUPABASE_SERVICE_ROLE_KEY sono iniettati da Supabase.
 
-import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 
-// ✅ CONFIGURAZIONE ONESIGNAL - Art Decò
-const ONESIGNAL_APP_ID = "f6f03c5c-bb2d-4eb2-91b3-d5192747a10f";
-const ONESIGNAL_REST_API_KEY = "nbfln3beuujl4hiwxrgdmaqz2";
-
-// ✅ CONFIGURAZIONE SUPABASE - Art Decò
-const SUPABASE_URL = "https://fykszvedjcgurryynhha.supabase.co";
-const SUPABASE_SERVICE_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImZ5a3N6dmVkamNndXJyeXluaGhhIiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImlhdCI6MTc1NjE4NzU4OSwiZXhwIjoyMDcxNzYzNTg5fQ.SCHl1DLsRPc2b8v3Oy7JwA8C7yZ9ELS1iGyjT_8Zuhs";
+const ONESIGNAL_APP_ID = (Deno.env.get("ONESIGNAL_APP_ID") ?? "").trim();
+const ONESIGNAL_REST_KEY = (Deno.env.get("ONESIGNAL_REST_KEY") ?? "").trim();
+const SUPABASE_URL = Deno.env.get("SUPABASE_URL") ?? "";
+const SUPABASE_SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
 
 interface AppointmentData {
   id: number;
   data: string;
   ora_inizio: string;
   user_id: number;
-  USERS: {
-    uid: string;
-    nome: string;
-    cognome: string;
-  };
-  STYLIST: {
-    descrizione: string;
-  };
-  APPUNTAMENTI_SERVIZI: Array<{
-    SERVIZI: {
-      descrizione: string;
-    };
-  }>;
+  USERS: { uid: string; nome: string; cognome: string };
+  STYLIST: { descrizione: string };
+  APPUNTAMENTI_SERVIZI: Array<{ SERVIZI: { descrizione: string } | null }>;
 }
 
 /**
- * Invia una notifica push tramite OneSignal
+ * Push OneSignal v2 indirizzato all'UTENTE (external_id = Firebase UID).
+ * OneSignal lo consegna ai dispositivi attivi in quel momento; se non ce ne
+ * sono risponde con id vuoto -> ritorniamo false e si usa la coda.
+ * (Gli ID dispositivo salvati in user_tokens non si usano: contengono
+ * installazioni vecchie che OneSignal accetta lo stesso senza consegnare.)
  */
-async function sendOneSignalNotification(
+async function sendPush(
   firebaseUid: string,
   title: string,
   message: string,
-  data: Record<string, any>
+  data: Record<string, unknown>,
 ): Promise<boolean> {
+  if (!ONESIGNAL_APP_ID || !ONESIGNAL_REST_KEY) {
+    console.warn("⚠️ Secret OneSignal mancanti, push saltato");
+    return false;
+  }
+  const body: Record<string, unknown> = {
+    app_id: ONESIGNAL_APP_ID,
+    target_channel: "push",
+    include_aliases: { external_id: [firebaseUid] },
+    headings: { en: title },
+    contents: { en: message },
+    priority: 10,
+    data,
+  };
+
   try {
-    const response = await fetch("https://onesignal.com/api/v1/notifications", {
+    const res = await fetch("https://api.onesignal.com/notifications", {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        "Authorization": `Basic ${ONESIGNAL_REST_API_KEY}`,
+        "Authorization": `Key ${ONESIGNAL_REST_KEY}`,
       },
-      body: JSON.stringify({
-        app_id: ONESIGNAL_APP_ID,
-        include_external_user_ids: [firebaseUid],
-        headings: { en: title },
-        contents: { en: message },
-        android_channel_id: "appointments",
-        priority: 10,
-        data: data,
-      }),
+      body: JSON.stringify(body),
     });
-
-    if (response.ok) {
-      const result = await response.json();
-      console.log(`✅ Notifica inviata con successo. ID: ${result.id}`);
-      return true;
+    const result = await res.json().catch(() => ({}));
+    // OneSignal risponde 200 anche quando non c'è nessun destinatario valido:
+    // in quel caso l'id è vuoto. Lo consideriamo un push NON riuscito.
+    const ok = res.ok && typeof result.id === "string" && result.id.length > 0;
+    if (ok) {
+      console.log(`✅ Push inviato (${result.id})`);
     } else {
-      const error = await response.text();
-      console.error(`❌ Errore OneSignal: ${response.status} - ${error}`);
-      return false;
+      console.error(`❌ Push non inviato: ${res.status} ${JSON.stringify(result)}`);
     }
-  } catch (error) {
-    console.error(`❌ Errore invio notifica:`, error);
+    return ok;
+  } catch (err) {
+    console.error("❌ Errore push:", err);
     return false;
   }
 }
 
-/**
- * Formatta data in italiano
- */
-function formatDate(dateString: string): string {
-  const date = new Date(dateString);
-  const weekdays = ['Domenica', 'Lunedì', 'Martedì', 'Mercoledì', 'Giovedì', 'Venerdì', 'Sabato'];
-  const months = [
-    'Gennaio', 'Febbraio', 'Marzo', 'Aprile', 'Maggio', 'Giugno',
-    'Luglio', 'Agosto', 'Settembre', 'Ottobre', 'Novembre', 'Dicembre'
-  ];
-
-  return `${weekdays[date.getDay()]} ${date.getDate()} ${months[date.getMonth()]} ${date.getFullYear()}`;
-}
-
-/**
- * Main handler
- */
-serve(async (req) => {
+Deno.serve(async (_req) => {
   try {
-    console.log('🚀 Inizio processo invio reminder appuntamenti Art Decò...');
-
-    // Inizializza Supabase client
+    console.log("🚀 Invio promemoria appuntamenti Art Decò...");
     const supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_KEY);
 
-    // Calcola la data di domani
-    const now = new Date();
-    const tomorrow = new Date(now);
-    tomorrow.setDate(tomorrow.getDate() + 1);
-    tomorrow.setHours(0, 0, 0, 0);
+    // Domani, in ora italiana
+    const tomorrowStr = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Europe/Rome",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(new Date(Date.now() + 24 * 60 * 60 * 1000));
+    console.log(`📅 Appuntamenti per: ${tomorrowStr}`);
 
-    const tomorrowStr = tomorrow.toISOString().split('T')[0];
-    console.log(`📅 Cerco appuntamenti per: ${tomorrowStr}`);
-
-    // Query appuntamenti di domani
     const { data: appointments, error: queryError } = await supabase
-      .from('APPUNTAMENTI')
+      .from("APPUNTAMENTI")
       .select(`
         id,
         data,
@@ -121,148 +106,77 @@ serve(async (req) => {
         user_id,
         USERS!inner(uid, nome, cognome),
         STYLIST!inner(descrizione),
-        APPUNTAMENTI_SERVIZI(
-          SERVIZI(descrizione)
-        )
+        APPUNTAMENTI_SERVIZI(SERVIZI(descrizione))
       `)
-      .eq('data', tomorrowStr)
-      .is('deleted_at', null);
+      .eq("data", tomorrowStr)
+      .is("deleted_at", null);
 
-    if (queryError) {
-      throw queryError;
-    }
+    if (queryError) throw queryError;
 
     if (!appointments || appointments.length === 0) {
-      console.log('ℹ️ Nessun appuntamento trovato per domani');
-      return new Response(
-        JSON.stringify({
-          success: true,
-          message: 'Nessun appuntamento da processare',
-          total: 0,
-          sent: 0
-        }),
-        {
-          status: 200,
-          headers: { "Content-Type": "application/json" }
-        }
-      );
+      console.log("ℹ️ Nessun appuntamento per domani");
+      return Response.json({ success: true, total: 0, pushed: 0, queued: 0 });
     }
+    console.log(`📋 Trovati ${appointments.length} appuntamenti`);
 
-    console.log(`📋 Trovati ${appointments.length} appuntamenti per domani`);
-
-    // Statistiche
-    let sent = 0;
+    let pushed = 0;
+    let queued = 0;
     let failed = 0;
-    const results = [];
 
-    // Processa ogni appuntamento
-    for (const appt of appointments as AppointmentData[]) {
+    for (const appt of appointments as unknown as AppointmentData[]) {
       try {
-        // Prepara lista servizi
-        const services = appt.APPUNTAMENTI_SERVIZI
-          .map((s) => s.SERVIZI.descrizione)
-          .join(', ');
-
-        // Formato ora (rimuovi secondi)
+        const services = (appt.APPUNTAMENTI_SERVIZI ?? [])
+          .map((s) => s.SERVIZI?.descrizione)
+          .filter(Boolean)
+          .join(", ");
         const time = appt.ora_inizio.substring(0, 5);
+        const title = "📅 Promemoria Appuntamento";
+        const message =
+          `Ciao ${appt.USERS.nome}! Domani hai appuntamento alle ${time} con ${appt.STYLIST.descrizione} per: ${services}`;
 
-        // Crea messaggio
-        const title = '📅 Promemoria Appuntamento';
-        const message = `Ciao ${appt.USERS.nome}! Domani hai appuntamento alle ${time} con ${appt.STYLIST.descrizione} per: ${services}`;
-
-        console.log(`📤 Invio notifica per appuntamento #${appt.id} a ${appt.USERS.nome} ${appt.USERS.cognome}`);
-
-        // Invia notifica
-        const success = await sendOneSignalNotification(
+        const ok = await sendPush(
           appt.USERS.uid,
           title,
           message,
-          {
-            type: 'appointment_reminder',
-            appointment_id: appt.id,
-            date: appt.data,
-            time: time,
-          }
+          { type: "appointment_reminder", appointment_id: appt.id, date: appt.data, time },
         );
 
-        if (success) {
-          sent++;
-          results.push({
-            appointment_id: appt.id,
-            user: `${appt.USERS.nome} ${appt.USERS.cognome}`,
-            status: 'sent',
-          });
+        if (ok) {
+          pushed++;
         } else {
-          failed++;
-          results.push({
-            appointment_id: appt.id,
-            user: `${appt.USERS.nome} ${appt.USERS.cognome}`,
-            status: 'failed',
+          // Riserva: l'app mostrerà la notifica appena viene aperta
+          const { error } = await supabase.from("notification_queue").insert({
+            user_id: appt.user_id,
+            title,
+            body: message,
+            type: "appointment_reminder",
+            sent: false,
+            read: false,
           });
+          if (error) {
+            failed++;
+            console.error(`❌ Coda non scritta per #${appt.id}:`, error);
+          } else {
+            queued++;
+          }
         }
 
-        // Piccola pausa per evitare rate limiting
-        await new Promise(resolve => setTimeout(resolve, 100));
-
+        await new Promise((r) => setTimeout(r, 100));
       } catch (err) {
         failed++;
-        console.error(`❌ Errore processando appuntamento #${appt.id}:`, err);
-        results.push({
-          appointment_id: appt.id,
-          status: 'error',
-          error: String(err),
-        });
+        console.error(`❌ Appuntamento #${appt.id}:`, err);
       }
     }
 
-    // Log finale
-    console.log('✅ Processo completato');
-    console.log(`   📊 Totale: ${appointments.length}`);
-    console.log(`   ✅ Inviati: ${sent}`);
-    console.log(`   ❌ Falliti: ${failed}`);
-
-    // Registra l'esecuzione nel database
-    try {
-      await supabase.from('NOTIFICATION_LOGS').insert({
-        type: 'reminder',
-        date: tomorrowStr,
-        total: appointments.length,
-        sent: sent,
-        failed: failed,
-        executed_at: new Date().toISOString(),
-        details: results,
-      });
-    } catch (logError) {
-      console.error('⚠️ Errore logging:', logError);
-    }
-
-    // Risposta
-    return new Response(
-      JSON.stringify({
-        success: true,
-        message: 'Reminder inviati con successo',
-        total: appointments.length,
-        sent: sent,
-        failed: failed,
-        results: results,
-      }),
-      {
-        status: 200,
-        headers: { "Content-Type": "application/json" }
-      }
+    console.log(
+      `✅ Fine. Totale ${appointments.length}, push ${pushed}, in coda ${queued}, falliti ${failed}`,
     );
-
+    return Response.json({ success: true, total: appointments.length, pushed, queued, failed });
   } catch (error) {
-    console.error('💥 Errore generale:', error);
-    return new Response(
-      JSON.stringify({
-        success: false,
-        error: error instanceof Error ? error.message : String(error),
-      }),
-      {
-        status: 500,
-        headers: { "Content-Type": "application/json" }
-      }
+    console.error("💥 Errore generale:", error);
+    return Response.json(
+      { success: false, error: error instanceof Error ? error.message : String(error) },
+      { status: 500 },
     );
   }
 });

@@ -7,6 +7,7 @@ import 'package:sign_in_with_apple/sign_in_with_apple.dart';
 import 'home_page.dart';
 import 'admin_dashboard_page.dart';
 import 'onesignal_push_service.dart';
+import 'cliente_service.dart';
 
 class LoginPage extends StatefulWidget {
   const LoginPage({super.key});
@@ -127,6 +128,7 @@ class _LoginPageState extends State<LoginPage> {
           print('✅ supabase_uid aggiornato');
         }
         print('✅ Utente già presente in Supabase');
+        await ClienteService.collegaAppuntamentiAdmin(userId);
         return;
       }
 
@@ -156,6 +158,10 @@ class _LoginPageState extends State<LoginPage> {
           .single();
 
       print('✅ Utente registrato su Supabase: $response');
+
+      // Se l'admin aveva già prenotato per questo numero di telefono, il
+      // cliente si ritrova subito quegli appuntamenti nel suo account
+      await ClienteService.collegaAppuntamentiAdmin(userId);
 
       if (mounted) {
         _showSuccessMessage('✅ Profilo creato con successo!');
@@ -310,7 +316,9 @@ class _LoginPageState extends State<LoginPage> {
                       .from('USERS')
                       .update(updates)
                       .eq('uid', user.uid);
-                  Navigator.of(ctx).pop();
+                  // Ora che c'è il numero, collega gli appuntamenti dell'admin
+                  await ClienteService.collegaAppuntamentiAdmin(user.uid);
+                  if (ctx.mounted) Navigator.of(ctx).pop();
                 } catch (e) {
                   print('❌ Errore salvataggio telefono: $e');
                 }

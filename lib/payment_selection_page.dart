@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:firebase_auth/firebase_auth.dart' as firebase_auth;
 import 'package:supabase_flutter/supabase_flutter.dart';
-import 'appointment_notification_service.dart';
 import 'stripe_payment_page.dart';
 import 'unicredit_payment_page.dart';
 import 'home_page.dart';
@@ -133,31 +132,9 @@ class _PaymentSelectionPageState extends State<PaymentSelectionPage> {
     final appointmentId = appointmentResponse['id'] as int;
     print('✅ Appuntamento creato con ID: $appointmentId');
 
-    try {
-      // Ottieni i dati dell'utente
-      final user = firebase_auth.FirebaseAuth.instance.currentUser;
-      final userRecord = await supabase
-          .from('USERS')
-          .select('nome, cognome')
-          .eq('uid', user!.uid)
-          .single();
-
-      // Programma la notifica
-      await AppointmentNotificationService.scheduleAppointmentReminder(
-        appointmentId: appointmentId,
-        clientName: '${userRecord['nome']} ${userRecord['cognome']}',
-        stylistName: widget.selectedStylist['descrizione'],
-        appointmentDate: widget.selectedDate,
-        appointmentTime: widget.selectedTimeSlot,
-        services: widget.selectedServices
-            .map((s) => s['descrizione'] as String)
-            .toList(),
-      );
-
-      print('📱 Notifica promemoria programmata');
-    } catch (e) {
-      print('⚠️ Errore programmazione notifica (non critico): $e');
-    }
+    // Il promemoria del giorno prima lo invia il server (edge function
+    // send-appointment-reminders, ogni giorno alle 18:00). Non si programma
+    // più una notifica locale, altrimenti il cliente la riceverebbe due volte.
 
     // 2. Collega i servizi all'appuntamento
     List<Map<String, dynamic>> servicesData = widget.selectedServices.map((service) => {

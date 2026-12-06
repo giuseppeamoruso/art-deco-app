@@ -16,8 +16,13 @@ class OneSignalPushService {
     // Inizializza OneSignal
     OneSignal.initialize(appId);
 
-    // Richiedi permessi notifiche
-    await OneSignal.Notifications.requestPermission(true);
+    // Richiedi permessi notifiche SENZA aspettare la risposta: se il popup non
+    // compare o resta in sospeso, non deve bloccare il resto dell'app.
+    // È l'unica richiesta di permesso notifiche dell'app (Android 13+ e iOS).
+    OneSignal.Notifications.requestPermission(true).catchError((Object e) {
+      print('⚠️ Richiesta permesso notifiche: $e');
+      return false;
+    });
 
     // Listener per notifiche ricevute in foreground
     OneSignal.Notifications.addForegroundWillDisplayListener((event) {
@@ -116,30 +121,12 @@ class OneSignalPushService {
 
       final supabase = Supabase.instance.client;
 
-      // Recupera player IDs (subscription IDs) dal DB
-      List<String> playerIds = [];
-      try {
-        final userRecord = await supabase
-            .from('USERS')
-            .select('id')
-            .eq('uid', firebaseUid)
-            .maybeSingle();
-        if (userRecord != null) {
-          final tokens = await supabase
-              .from('user_tokens')
-              .select('fcm_token')
-              .eq('user_id', userRecord['id'].toString())
-              .eq('active', true);
-          playerIds = (tokens as List)
-              .map<String>((t) => t['fcm_token'] as String)
-              .toList();
-          print('📱 Player IDs trovati nel DB: $playerIds');
-        }
-      } catch (e) {
-        print('⚠️ Impossibile recuperare player IDs dal DB: $e');
-      }
-
-      // Chiama la Supabase Edge Function (chiave REST mai esposta nel client)
+      // Il push viene indirizzato all'UTENTE (external_id = Firebase UID):
+      // OneSignal lo consegna ai dispositivi attivi in quel momento e, se non
+      // ce ne sono, risponde con errore -> chi chiama ripiega sulla coda.
+      // NON si usano gli ID dispositivo salvati in user_tokens: col tempo
+      // restano quelli di installazioni vecchie e OneSignal li accetta lo
+      // stesso, facendo sembrare "inviata" una notifica che non arriva.
       final response = await supabase.functions.invoke(
         'send-push-notification',
         body: {
@@ -147,7 +134,6 @@ class OneSignalPushService {
           'title': title,
           'message': message,
           'additionalData': additionalData ?? {},
-          'playerIds': playerIds,
         },
       );
 

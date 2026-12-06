@@ -9,6 +9,7 @@ import 'notification_page.dart';
 import 'onesignal_service.dart';
 import 'services_list_page.dart';
 import 'profile_page.dart';
+import 'review_service.dart';
 import 'seasonal_decoration.dart';
 
 class HomePage extends StatefulWidget {
@@ -34,6 +35,14 @@ class _HomePageState extends State<HomePage> {
     // ✅ Gli ospiti possono accedere alla home — non ridirigere al login
     if (!_isGuest) {
       _loadNotifications();
+      // Dopo 2 appuntamenti fatti chiede di valutare l'app (con un attimo di
+      // ritardo, per non coprire la home appena aperta).
+      final uid = user?.uid;
+      if (uid != null) {
+        Future.delayed(const Duration(seconds: 4), () {
+          if (mounted) ReviewService.forseChiediRecensione(uid);
+        });
+      }
     }
   }
 

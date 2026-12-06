@@ -85,18 +85,39 @@ class _ServiceSelectionPageState extends State<ServiceSelectionPage> {
       );
 
       if (!haPiega) {
-        final isColore = desc.contains('COLORE RITOCCO') || desc.contains('COLORE TOTALE');
         final isCambioLook = desc.contains('CAMBIO LOOK');
 
-        if (isColore) {
-          // Piega automatica in base alla lunghezza del servizio colore
-          _aggiungiPiegaAutomatica(desc);
-        } else if (isCambioLook) {
-          // Popup obbligatorio: l'utente deve scegliere il tipo di piega
+        if (isCambioLook) {
+          // Taglio cambio look: non ha la lunghezza nel nome → popup obbligatorio
           await _mostraPopupPiegaObbligatorio();
+        } else if (_isServizioTecnico(desc)) {
+          // Servizi tecnici/chimici: la piega viene aggiunta automaticamente
+          // in base alla lunghezza indicata nel nome del servizio
+          _aggiungiPiegaAutomatica(desc);
         }
       }
     }
+  }
+
+  /// I servizi "tecnici" (chimici) richiedono sempre la piega finale.
+  /// La lunghezza (corti/medi/lunghi) è indicata nel nome del servizio,
+  /// quindi la piega corrispondente viene aggiunta automaticamente.
+  bool _isServizioTecnico(String descUpper) {
+    const marcatori = [
+      'COLORE',
+      'TONALIZZANTE',
+      'KERATINA',
+      'STIRATURA',
+      'PERMANENTE',
+      'COLPI DI SOLE',
+      'SCHIARITURA',
+      'BABYLAIT',
+      'DECAPASCH',
+      'MYBLONDE',
+      'SHATUSH',
+      'RICOSTRUZIONE',
+    ];
+    return marcatori.any((m) => descUpper.contains(m));
   }
 
   /// Popup obbligatorio per scegliere la piega (CAMBIO LOOK)
@@ -160,7 +181,7 @@ class _ServiceSelectionPageState extends State<ServiceSelectionPage> {
       lunghezza = 'CORTI';
     } else if (descColoreUpper.contains('MEDI')) {
       lunghezza = 'MEDI';
-    } else if (descColoreUpper.contains('LUNGHI')) {
+    } else if (descColoreUpper.contains('LUNGHI') || descColoreUpper.contains('LUNGO')) {
       lunghezza = 'LUNGHI';
     }
 

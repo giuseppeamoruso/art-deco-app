@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:firebase_auth/firebase_auth.dart' as firebase_auth;
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'login_page.dart';
+import 'cliente_service.dart';
 
 class ProfilePage extends StatefulWidget {
   const ProfilePage({super.key});
@@ -212,6 +213,9 @@ class _ProfilePageState extends State<ProfilePage> with TickerProviderStateMixin
       if (user.displayName != newDisplayName) {
         await user.updateDisplayName(newDisplayName);
       }
+
+      // Se il numero corrisponde a prenotazioni fatte dall'admin, le collega
+      await ClienteService.collegaAppuntamentiAdmin(user.uid);
 
       _showSuccessMessage('Dati personali aggiornati con successo');
 

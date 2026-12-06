@@ -1,4 +1,3 @@
-import 'package:firebase_auth/firebase_auth.dart' as firebase_auth;
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:pdf/pdf.dart';
@@ -35,6 +34,43 @@ class _AdminAppointmentsPageState extends State<AdminAppointmentsPage> with Sing
   bool _isRangeMode = false;
   DateTime? _rangeStart;
   DateTime? _rangeEnd;
+
+  // Archivio: di default si caricano solo gli appuntamenti degli ultimi
+  // 3 mesi + i futuri. I più vecchi restano nel database (nessuna
+  // cancellazione) e si vedono attivando l'archivio o scegliendo una data
+  // precedente.
+  static const int _mesiVisibili = 3;
+  bool _mostraArchivio = false;
+
+  DateTime get _inizioFinestra {
+    final oggi = DateTime.now();
+    return DateTime(oggi.year, oggi.month - _mesiVisibili, oggi.day);
+  }
+
+  String _formatData(DateTime d) =>
+      '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+
+  /// Se la data richiesta è più vecchia della finestra, carica l'archivio.
+  Future<void> _assicuraArchivioPer(DateTime data) async {
+    if (_mostraArchivio) return;
+    final giorno = DateTime(data.year, data.month, data.day);
+    if (giorno.isBefore(_inizioFinestra)) {
+      setState(() => _mostraArchivio = true);
+      await _loadAppointments();
+    }
+  }
+
+  Future<void> _toggleArchivio() async {
+    setState(() => _mostraArchivio = !_mostraArchivio);
+    await _loadAppointments();
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      content: Text(_mostraArchivio
+          ? 'Archivio attivo: mostrati tutti gli appuntamenti'
+          : 'Mostrati solo gli ultimi $_mesiVisibili mesi e i prossimi appuntamenti'),
+      duration: const Duration(seconds: 3),
+    ));
+  }
 
   @override
   void initState() {
@@ -82,8 +118,9 @@ class _AdminAppointmentsPageState extends State<AdminAppointmentsPage> with Sing
       const int pageSize = 1000;
       final List<Map<String, dynamic>> tutti = [];
       int offset = 0;
+      final String? dal = _mostraArchivio ? null : _formatData(_inizioFinestra);
       while (true) {
-        final page = await supabase
+        var query = supabase
             .from('APPUNTAMENTI')
             .select('''
               id,
@@ -101,7 +138,10 @@ class _AdminAppointmentsPageState extends State<AdminAppointmentsPage> with Sing
                 SERVIZI(descrizione, prezzo)
               ),
               PAGAMENTI(metodo_pagamento, stato)
-            ''')
+            ''');
+        if (dal != null) query = query.gte('data', dal);
+
+        final page = await query
             .order('data', ascending: true)
             .order('ora_inizio', ascending: true)
             .range(offset, offset + pageSize - 1);
@@ -188,6 +228,7 @@ class _AdminAppointmentsPageState extends State<AdminAppointmentsPage> with Sing
       _selectedDate = date;
     });
     _applyFilters();
+    _assicuraArchivioPer(date);
   }
 
   void _onCustomDateChanged(DateTime date) {
@@ -195,6 +236,7 @@ class _AdminAppointmentsPageState extends State<AdminAppointmentsPage> with Sing
       _customSelectedDate = date;
     });
     _applyFilters();
+    _assicuraArchivioPer(date);
   }
 
   Future<void> _showPdfOptionsDialog() async {
@@ -596,7 +638,11 @@ class _AdminAppointmentsPageState extends State<AdminAppointmentsPage> with Sing
       List<String> allSlots = _generateAllTimeSlots();
       List<String> availableSlots = [];
 
+      // Pausa 13:00-13:30 il venerdì e il sabato
+      final conPausa = date.weekday == DateTime.friday || date.weekday == DateTime.saturday;
+
       for (String slot in allSlots) {
+        if (conPausa && _attraversaPausa(slot, serviceDuration)) continue;
         if (_isSlotAvailableForStylist(slot, serviceDuration, appointmentsResponse)) {
           availableSlots.add(slot);
         }
@@ -623,6 +669,16 @@ class _AdminAppointmentsPageState extends State<AdminAppointmentsPage> with Sing
       }
     }
     return true;
+  }
+
+  /// true se un appuntamento che inizia a [startTime] e dura [durata]
+  /// si sovrappone alla pausa 13:00-13:30.
+  bool _attraversaPausa(String startTime, Duration durata) {
+    final inizio = DateTime.parse('2000-01-01 $startTime:00');
+    final fine = inizio.add(durata);
+    final pausaStart = DateTime(2000, 1, 1, 13, 0);
+    final pausaEnd = DateTime(2000, 1, 1, 13, 30);
+    return inizio.isBefore(pausaEnd) && fine.isAfter(pausaStart);
   }
 
   bool _timeOverlaps(String start1, String end1, String start2, String end2) {
@@ -1020,94 +1076,59 @@ class _AdminAppointmentsPageState extends State<AdminAppointmentsPage> with Sing
         final originalTime = originalAppointment['ora_inizio'].substring(0, 5);
 
         if ((originalDate != newDate || originalTime != newTime) && firebaseUid != null) {
-          print('📤 Invio notifica push di modifica...');
+          final dateString = '${newDate.year}-${newDate.month.toString().padLeft(2, '0')}-${newDate.day.toString().padLeft(2, '0')}';
+          final msg = 'Il tuo appuntamento è stato spostato a ${_formatDate(dateString)} alle $newTime';
 
-          // Invia notifica push tramite OneSignal
-          final pushSent = await OneSignalPushService.sendAppointmentModificationNotification(
-            firebaseUid: firebaseUid,
-            clientName: clientName,
-            oldDate: originalDate,
-            newDate: newDate,
-            oldTime: originalTime,
-            newTime: newTime,
-            appointmentId: appointmentId,
-          );
+          // 1) Lista notifiche in-app: sempre
+          try {
+            await supabase.from('user_notifications').insert({
+              'user_id': originalAppointment['user_id'],
+              'title': '📝 Appuntamento Modificato',
+              'message': msg,
+              'type': 'appointment_modified',
+              'appointment_id': appointmentId,
+              'read': false,
+            });
+          } catch (e) {
+            print('⚠️ Errore salvataggio user_notifications: $e');
+          }
 
-          if (pushSent) {
-            print('✅ Notifica push inviata con successo al cliente');
+          // 2) Push OneSignal: arriva anche ad app chiusa
+          bool pushSent = false;
+          try {
+            pushSent = await OneSignalPushService.sendAppointmentModificationNotification(
+              firebaseUid: firebaseUid,
+              clientName: clientName,
+              oldDate: originalDate,
+              newDate: newDate,
+              oldTime: originalTime,
+              newTime: newTime,
+              appointmentId: appointmentId,
+            );
+          } catch (e) {
+            print('⚠️ Push OneSignal non inviato: $e');
+          }
+
+          // 3) Se il push non è partito (es. cliente senza subscription),
+          //    ripiego su notification_queue: il polling dell'app la mostra
+          //    appena l'app è aperta. Solo come riserva, per non duplicare.
+          if (!pushSent) {
             try {
-              final dateString = '${newDate.year}-${newDate.month.toString().padLeft(2, '0')}-${newDate.day.toString().padLeft(2, '0')}';
-
-              // 🔍 DEBUG: Stampa tutti i valori PRIMA dell'insert
-              print('🔍 DEBUG NOTIFICA:');
-              print('   - user_id: ${originalAppointment['user_id']} (tipo: ${originalAppointment['user_id'].runtimeType})');
-              print('   - appointment_id: $appointmentId (tipo: ${appointmentId.runtimeType})');
-              print('   - dateString: $dateString');
-              print('   - newTime: $newTime');
-
-              // 🔍 DEBUG: Controlla l'utente attualmente loggato
-              final currentUser = firebase_auth.FirebaseAuth.instance.currentUser;
-              print('   - Admin Firebase UID: ${currentUser?.uid}');
-
-              // 🔍 DEBUG: Controlla il ruolo dell'admin
-              try {
-                final adminCheck = await supabase
-                    .from('USERS')
-                    .select('role, id')
-                    .eq('uid', currentUser!.uid)
-                    .single();
-                print('   - Admin role: ${adminCheck['role']}');
-                print('   - Admin user_id: ${adminCheck['id']}');
-              } catch (e) {
-                print('   ⚠️ Errore controllo admin: $e');
-              }
-
-              // 🔍 DEBUG: Verifica che l'utente destinatario esista
-              try {
-                final targetUser = await supabase
-                    .from('USERS')
-                    .select('id, uid, role')
-                    .eq('id', originalAppointment['user_id'])
-                    .single();
-                print('   - Target user_id: ${targetUser['id']}');
-                print('   - Target Firebase UID: ${targetUser['uid']}');
-                print('   - Target role: ${targetUser['role']}');
-              } catch (e) {
-                print('   ⚠️ Errore controllo target user: $e');
-              }
-
-              print('🔍 Tentativo insert notifica...');
-
-              await supabase.from('user_notifications').insert({
-                'user_id': originalAppointment['user_id'],
-                'title': '📝 Appuntamento Modificato',
-                'message': 'Il tuo appuntamento è stato spostato a ${_formatDate(dateString)} alle $newTime',
-                'type': 'appointment_modified',
-                'appointment_id': appointmentId,
-                'read': false,
-              });
-
-              // Inserisce anche in notification_queue: il polling
-              // la legge entro 30s e mostra la notifica locale sul device
-              // (funziona indipendentemente da OneSignal)
               await supabase.from('notification_queue').insert({
                 'user_id': originalAppointment['user_id'],
                 'title': '📝 Appuntamento Modificato',
-                'body': 'Il tuo appuntamento è stato spostato a ${_formatDate(dateString)} alle $newTime',
+                'body': msg,
                 'type': 'appointment_modified',
                 'sent': false,
                 'read': false,
               });
-
-              print('✅ Notifica salvata nel database');
+              print('📥 Push non riuscito: notifica messa in coda');
             } catch (e) {
-              print('⚠️ Errore salvataggio notifica DB: $e');
+              print('⚠️ Errore salvataggio notification_queue: $e');
             }
-            _showSuccessMessage('Appuntamento modificato e notifica inviata');
-          } else {
-            print('⚠️ Invio notifica push fallito');
-            _showSuccessMessage('Appuntamento modificato (notifica non inviata)');
           }
+
+          _showSuccessMessage('Appuntamento modificato e notifica inviata');
         } else {
           if (firebaseUid == null) {
             print('⚠️ Firebase UID non trovato');
@@ -1264,6 +1285,12 @@ class _AdminAppointmentsPageState extends State<AdminAppointmentsPage> with Sing
         title: const Text('Gestione Appuntamenti', style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
         leading: IconButton(icon: const Icon(Icons.arrow_back, color: Colors.white), onPressed: () => Navigator.of(context).pop()),
         actions: [
+          IconButton(
+            onPressed: _toggleArchivio,
+            icon: Icon(_mostraArchivio ? Icons.inventory_2 : Icons.inventory_2_outlined,
+                color: _mostraArchivio ? Colors.amber : Colors.white),
+            tooltip: _mostraArchivio ? 'Nascondi archivio' : 'Mostra archivio (oltre $_mesiVisibili mesi)',
+          ),
           IconButton(onPressed: _loadAppointments, icon: const Icon(Icons.refresh, color: Colors.white), tooltip: 'Aggiorna'),
           IconButton(onPressed: _showPdfOptionsDialog, icon: const Icon(Icons.picture_as_pdf, color: Colors.white), tooltip: 'Genera PDF'),
         ],
@@ -1447,6 +1474,7 @@ class _AdminAppointmentsPageState extends State<AdminAppointmentsPage> with Sing
                   if (range != null) {
                     setState(() { _rangeStart = range.start; _rangeEnd = range.end; });
                     _applyFilters();
+                    _assicuraArchivioPer(range.start);
                   }
                 },
                 borderRadius: BorderRadius.circular(8),

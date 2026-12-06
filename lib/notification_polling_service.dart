@@ -76,7 +76,21 @@ class NotificationPollingService {
 
       // Invia ogni notifica
       for (var notification in notifications) {
-        await _sendLocalNotification(notification);
+        // Notifiche rimaste in coda da più di 24 ore (app non aperta) sono
+        // ormai superate: le segniamo come inviate senza mostrarle.
+        // created_at è in UTC ma senza fuso orario: lo marchiamo come UTC
+        final raw = notification['created_at']?.toString() ?? '';
+        final createdAt = DateTime.tryParse(
+            raw.isEmpty || raw.endsWith('Z') || raw.contains('+') ? raw : '${raw}Z');
+        final scaduta = createdAt != null &&
+            DateTime.now().toUtc().difference(createdAt.toUtc()) > const Duration(hours: 24);
+
+        if (!scaduta) {
+          final mostrata = await _sendLocalNotification(notification);
+          // Se non è stato possibile mostrarla, la lasciamo in coda:
+          // verrà ritentata al prossimo controllo invece di andare persa.
+          if (!mostrata) continue;
+        }
 
         // Marca come inviata
         await supabase
@@ -95,22 +109,24 @@ class NotificationPollingService {
     }
   }
 
-  /// Invia notifica locale
-  static Future<void> _sendLocalNotification(Map<String, dynamic> notification) async {
+  /// Invia notifica locale. Ritorna true se è stata mostrata.
+  static Future<bool> _sendLocalNotification(Map<String, dynamic> notification) async {
     try {
       final title = notification['title'] as String;
       final body = notification['body'] as String;
       final notificationId = notification['id'] as int;
 
-      await AppointmentNotificationService.sendImmediateNotification(
+      final ok = await AppointmentNotificationService.sendImmediateNotification(
         id: notificationId,
         title: title,
         body: body,
       );
 
-      print('📨 Notifica locale inviata: $title');
+      if (ok) print('📨 Notifica locale inviata: $title');
+      return ok;
     } catch (e) {
       print('❌ Errore invio notifica locale: $e');
+      return false;
     }
   }
 

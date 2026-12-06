@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:firebase_auth/firebase_auth.dart' as firebase_auth;
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'cliente_service.dart';
 
 class MyAppointmentsPage extends StatefulWidget {
   const MyAppointmentsPage({super.key});
@@ -39,6 +40,10 @@ class _MyAppointmentsPageState extends State<MyAppointmentsPage> {
 
     try {
       final supabase = Supabase.instance.client;
+
+      // Prima di caricare, collega eventuali appuntamenti creati dall'admin
+      // per il numero di telefono del cliente
+      await ClienteService.collegaAppuntamentiAdmin(user!.uid);
 
       // Recupera l'ID dell'utente dalla tabella USERS
       final userResponse = await supabase
